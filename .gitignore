@@ -1,0 +1,8 @@
+outputs/
+dataset/*
+gaussian_renderer/*
+
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd

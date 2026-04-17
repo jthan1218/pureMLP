@@ -1,0 +1,114 @@
+import os
+import yaml
+
+from torch.utils.data import DataLoader
+
+from arguments import ModelParams
+from scene.dataloader import *
+import numpy as np
+import torch
+
+def build_power_balanced_weights(dataset, num_bins: int = 12):
+    powers = (
+        dataset.magnitude.float()
+        .reshape(len(dataset), -1)
+        .pow(2)
+        .mean(dim=1)
+        .cpu()
+        .numpy()
+    )
+
+    logp = np.log10(np.maximum(powers, 1e-12))
+    lo = float(logp.min())
+    hi = float(logp.max())
+
+    if hi - lo < 1e-12:
+        return torch.ones(len(dataset), dtype=torch.double)
+
+    edges = np.linspace(lo, hi, num_bins + 1)
+    bin_ids = np.digitize(logp, edges[1:-1], right=False).astype(np.int64)
+    counts = np.bincount(bin_ids, minlength=num_bins)
+
+    weights = 1.0 / np.maximum(counts[bin_ids], 1)
+    weights = weights / weights.mean()
+
+    return torch.tensor(weights, dtype=torch.double)
+
+class Scene:
+    def __init__(
+        self,
+        args: ModelParams,
+        load_iteration=None,
+        shuffle = True,
+        ):
+
+        """
+        MIMOGS Scene manager
+
+        Responsibilities:
+        - Keep dataset/dataloader handles
+        - load BS metadata
+        - optionally restore the latest saved Gaussian state
+        - provide train/test iterators
+        """
+
+        self.model_path = args.model_path
+        self.loaded_iter = None
+
+        self.batch_size = getattr(args, "batch_size", 16)
+        self.num_epochs = getattr(args, "epochs", 100)
+
+        self.datadir = os.path.abspath(args.source_path)
+
+        # beam-by-subcarrier only
+        self.num_beams = getattr(args, "num_beams", 100)
+        self.num_subcarriers = getattr(args, "num_subcarriers", 100)
+
+        # row = subcarrier, col = beam
+        self.beam_rows = self.num_subcarriers
+        self.beam_cols = self.num_beams
+
+        # BS metadata
+        yaml_file_path = os.path.join(self.datadir, "bs_info.yml")
+        with open(yaml_file_path, "r", encoding="utf-8") as file:
+            data = yaml.safe_load(file)
+
+        self.bs_position = data["bs1"]["position"]
+        self.bs_orientation = data["bs1"]["orientation"]
+
+        self.r_o = self.bs_position
+        self.gateway_orientation = self.bs_orientation
+
+        dataset_name = data.get("dataset_name", "mimo")
+        if dataset_name == "umi":
+            dataset_key = "mimo2"
+        else:
+            dataset_key = "mimo"
+
+
+        train_mat_path = os.path.join(self.datadir, "train.mat")
+        test_mat_path = os.path.join(self.datadir, "test.mat")
+
+        dataset_cls = dataset_dict[dataset_key]
+
+        self.train_set = dataset_cls(train_mat_path)
+        self.test_set = dataset_cls(test_mat_path)
+
+        self.train_iter = DataLoader(
+            self.train_set,
+            batch_size=self.batch_size,
+            shuffle=shuffle,
+            num_workers=0,
+        )
+
+        self.test_iter = DataLoader(
+            self.test_set,
+            batch_size=self.batch_size,
+            shuffle=False,
+            num_workers=0,
+            )
+
+    def dataset_init(self):
+        self.train_iter_dataset = iter(self.train_iter)
+        self.test_iter_dataset = iter(self.test_iter)
+        
